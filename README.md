@@ -22,6 +22,7 @@ Ce fork de [Lunii.QT](https://github.com/o-daneel/Lunii.QT) ajoute la **créatio
 * **Annonces vocales** : le titre et chaque chapitre sont lus par la voix française de Windows.
 * **Images générées** pour chaque chapitre (nom du chapitre + position `2 / 9`) à partir de la couverture.
 * **Créer et importer** en un clic, ou **créer le pack seulement** (archive STUdio `.zip`, gardée dans `Documents\Lunii - Livres audio` pour pouvoir la réimporter).
+* **Avancer / reculer dans un chapitre** avec la molette pendant l'écoute (réglage « Molette pendant l'écoute », pas de 30 s à 5 min, 1 min par défaut). L'écran affiche le chapitre, la position et une barre de progression.
 * Option **mode nuit**.
 * **Tutoriel au démarrage** (5 pages) avec la case « Ne plus afficher au démarrage », toujours disponible dans `Aide > Tutoriel : livres audio…`.
 
@@ -32,13 +33,28 @@ Ce fork de [Lunii.QT](https://github.com/o-daneel/Lunii.QT) ajoute la **créatio
 |---|---|---|---|
 | **Couverture** (titre annoncé) | choisir une histoire | ouvrir le menu des chapitres | – |
 | **Menu des chapitres** (chapitre annoncé) | choisir un chapitre | lancer la lecture | retour aux histoires |
-| **Lecture** | – | – | retour au menu, **sur le chapitre en cours** |
+| **Lecture** | reculer / avancer d'un pas (ex. 1 min) | – | retour au menu, **sur le chapitre en cours** |
 
-À la fin d'un chapitre, **le suivant démarre automatiquement**. La conteuse ne retient pas la position de lecture : le menu des chapitres permet de reprendre facilement.
+À la fin d'un chapitre, **le suivant démarre automatiquement**.  
+Le format Lunii n'a pas de commande « avance rapide » : chaque chapitre est donc découpé en tranches de la durée choisie, enchaînées automatiquement, et la molette passe d'une tranche à l'autre. Au-delà de la dernière tranche, la molette reboucle probablement au début du chapitre (c'est la conteuse qui gère la liste). Avec « Désactivée », on retrouve l'ancien comportement (un fichier par chapitre, molette inactive pendant l'écoute). La conteuse ne retient pas la position de lecture : le menu des chapitres permet de reprendre facilement.
 
 <img src="./res/audiobook/device.png" width="800">
 
 <img src="./res/audiobook/tutorial.png" width="450">
+
+### Format Flam natif (nouveau)
+L'option **Format** de la fenêtre propose deux formats :
+* **Flam natif** (choisi par défaut quand une Flam est branchée) : le livre devient une vraie histoire Flam, écrite en Lua, qui utilise le lecteur audio de la Flam.
+  * Écran couleur : couverture, nom du chapitre, barre de progression, temps écoulé / durée.
+  * **Molette pendant l'écoute = reculer / avancer librement** (pas de 10 s qui s'agrandit si on continue de tourner : 10 s, 15 s, 30 s, 1 min, 2 min, 5 min). La position est appliquée 1 s après le dernier cran.
+  * **Écran d'accueil** : « Reprendre la lecture » (chapitre, position et progression du livre), « Depuis le début » et « Chapitres ». La position est mémorisée pour chaque chapitre, même après avoir éteint la Flam, et la progression s'affiche dans la bibliothèque.
+  * **Langue du livre** : textes et annonces vocales en français ou en anglais (voix Windows OneCore).
+  * OK = pause / lecture, Retour = liste des chapitres (positionnée sur le chapitre en cours), puis accueil, puis bibliothèque.
+  * Le pack (`.flam.plain.pk`) est chiffré à l'import avec la clé de **votre** Flam : il ne fonctionne que sur celle-ci.
+* **Lunii** : le format décrit ci-dessus, compatible avec toutes les Fabriques à histoires et avec la Flam.
+
+Code : [`pkg/api/flam_audiobook.py`](./pkg/api/flam_audiobook.py) (images LIFF, MP3 + index `.mp3map`, archive) et [`pkg/api/flam_audiobook_lua.py`](./pkg/api/flam_audiobook_lua.py) (script du lecteur).  
+Toutes les découvertes sur le format natif de la Flam (fichiers, chiffrement, MP3, `.mp3map`, LIFF, API Lua du firmware) sont documentées dans [`docs/FLAM_NATIVE_FORMAT.md`](./docs/FLAM_NATIVE_FORMAT.md).
 
 ### Prérequis
 * **FFMPEG** pour convertir l'audio (menu `Outils` de Lunii.QT, ou `winget install Gyan.FFmpeg`).

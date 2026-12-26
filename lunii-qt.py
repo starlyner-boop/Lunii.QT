@@ -15,8 +15,12 @@ if __name__ == "__main__":
     locale = QLocale.system().name()  # e.g., 'fr_FR'
     # locale = "fr_FR"
     path = ':/translations/locales'
-    if translator.load(f"{path}/{locale}.qm"):
-        app.installTranslator(translator)
+    # exact locale first, then the main one of the language (ex: fr_CA -> fr_FR)
+    language = locale.split("_")[0]
+    for name in (locale, f"{language}_{language.upper()}"):
+        if translator.load(f"{path}/{name}.qm"):
+            app.installTranslator(translator)
+            break
 
     window = MainWindow(app)
     window.show()

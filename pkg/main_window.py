@@ -1255,7 +1255,7 @@ class MainWindow(QMainWindow, Ui_MainWindow):
     def ts_audiobook(self, files=None):
         if self.worker:
             return
-        dlg = AudiobookDialog(self, self.can_import(), files)
+        dlg = AudiobookDialog(self, self.can_import(), files, device_is_flam=isinstance(self.audio_device, FlamDevice))
         if dlg.exec() and dlg.result_zip and self.can_import():
             self.sb_update(self.tr("Importing stories..."))
             self.worker_launch(ACTION_IMPORT, [dlg.result_zip])

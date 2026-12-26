@@ -96,6 +96,14 @@ Les logos sont fournis par &lt;b&gt;malexxx&lt;/b&gt;&lt;br /&gt;&lt;br /&gt;
 <context>
     <name>Audiobook</name>
     <message>
+        <source>Choose a chapter</source>
+        <translation>Choisis un chapitre</translation>
+    </message>
+    <message>
+        <source>Chapter {} / {}</source>
+        <translation>Chapitre {} / {}</translation>
+    </message>
+    <message>
         <location filename="../pkg/api/audiobook.py" line="83"/>
         <source>Chapter {}</source>
         <translation>Chapitre {}</translation>
@@ -154,6 +162,64 @@ Les logos sont fournis par &lt;b&gt;malexxx&lt;/b&gt;&lt;br /&gt;&lt;br /&gt;
 </context>
 <context>
     <name>AudiobookDialog</name>
+    <message>
+        <source>Book language:</source>
+        <translation>Langue du livre :</translation>
+    </message>
+    <message>
+        <source>Language of the texts shown on the device and of the synthetic voice</source>
+        <translation>Langue des textes affichés sur la conteuse et de la voix de synthèse</translation>
+    </message>
+    <message>
+        <source>Format:</source>
+        <translation>Format :</translation>
+    </message>
+    <message>
+        <source>Native Flam (colour screen, free seeking, resume where you stopped)</source>
+        <translation>Flam natif (écran couleur, avance rapide libre, reprise de la lecture)</translation>
+    </message>
+    <message>
+        <source>Lunii (Lunii storyteller and Flam, chapters cut into slices)</source>
+        <translation>Lunii (Fabrique à histoires et Flam, chapitres découpés en tranches)</translation>
+    </message>
+    <message>
+        <source>Native Flam: uses the Flam&apos;s own audio player (wheel = rewind / fast forward,
+position saved for each chapter). Only works on the Flam it is imported to.
+Lunii: works on every Lunii storyteller and on the Flam (firmware 2.x).</source>
+        <translation>Flam natif : utilise le lecteur audio de la Flam (molette = reculer / avancer,
+position mémorisée pour chaque chapitre). Ne fonctionne que sur la Flam où il est importé.
+Lunii : fonctionne sur toutes les Fabriques à histoires et sur la Flam (firmware 2.x).</translation>
+    </message>
+    <message>
+        <source>A native Flam pack can only be imported on a Flam</source>
+        <translation>Un pack Flam natif ne peut être importé que sur une Flam</translation>
+    </message>
+    <message>
+        <source>Wheel during playback:</source>
+        <translation>Molette pendant l&apos;écoute :</translation>
+    </message>
+    <message>
+        <source>Disabled (one file per chapter)</source>
+        <translation>Désactivée (un fichier par chapitre)</translation>
+    </message>
+    <message>
+        <source>Skip {} seconds</source>
+        <translation>Avancer/reculer de {} secondes</translation>
+    </message>
+    <message>
+        <source>Skip {} min</source>
+        <translation>Avancer/reculer de {} min</translation>
+    </message>
+    <message>
+        <source>Each chapter is cut into slices of this length.
+While listening, turn the wheel to go back or forward by one slice;
+the screen shows the position in the chapter.
+Shorter slices = finer moves, but a bigger pack.</source>
+        <translation>Chaque chapitre est découpé en tranches de cette durée.
+Pendant l&apos;écoute, tournez la molette pour reculer ou avancer d&apos;une tranche ;
+l&apos;écran affiche la position dans le chapitre.
+Tranches plus courtes = déplacements plus fins, mais pack plus gros.</translation>
+    </message>
     <message>
         <location filename="../pkg/audiobook_window.py" line="77"/>
         <source>Create an audiobook</source>
@@ -1991,6 +2057,37 @@ Voulez-vous continuer ?</translation>
         <location filename="../pkg/ui/nm.ui" line="392"/>
         <source>Save</source>
         <translation>Enregistrer</translation>
+    </message>
+</context>
+<context>
+    <name>FlamAudiobook</name>
+    <message>
+        <source>Resume listening</source>
+        <translation>Reprendre la lecture</translation>
+    </message>
+    <message>
+        <source>Chapter %d / %d</source>
+        <translation>Chapitre %d / %d</translation>
+    </message>
+    <message>
+        <source>Chapter %d, at %s</source>
+        <translation>Chapitre %d, à %s</translation>
+    </message>
+    <message>
+        <source>Listened</source>
+        <translation>Écouté</translation>
+    </message>
+    <message>
+        <source>Pause</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <source>Resume</source>
+        <translation>Reprendre</translation>
+    </message>
+    <message>
+        <source>Chapters</source>
+        <translation>Chapitres</translation>
     </message>
 </context>
 </TS>

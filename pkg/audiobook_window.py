@@ -9,12 +9,17 @@ from PySide6.QtCore import Qt, QObject, QThread, Signal, QUrl
 from PySide6.QtGui import QPixmap, QDesktopServices
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QPushButton,
                                QListWidget, QListWidgetItem, QFileDialog, QCheckBox, QProgressBar, QMessageBox,
-                               QAbstractItemView, QGroupBox, QFrame)
+                               QAbstractItemView, QGroupBox, QFrame, QComboBox)
 
-from pkg.api.audiobook import (AUDIO_EXT, IMAGE_EXT, BuildAborted, Chapter, build_audiobook_pack, default_chapter_name,
+from pkg.api.audiobook import (AUDIO_EXT, IMAGE_EXT, DEFAULT_SEEK_STEP, SEEK_STEPS, BuildAborted, Chapter, build_audiobook_pack, default_chapter_name,
                                find_cover, guess_book_title, guess_chapter_name, natural_key, safe_filename,
                                tts_available)
 from pkg.api.constants import which_ffmpeg
+from pkg.api.book_texts import LANGUAGES, default_language
+from pkg.api.flam_audiobook import build_flam_audiobook_pack
+from pkg.tutorial_window import load_setting, save_setting
+
+FORMAT_FLAM, FORMAT_LUNII = "flam", "lunii"
 
 ROLE_PATH = Qt.UserRole
 
@@ -23,14 +28,15 @@ class _BuildWorker(QObject):
     progress = Signal(int, int, str)
     finished = Signal(str, str, bool)   # zip path, error message, aborted
 
-    def __init__(self, kwargs):
+    def __init__(self, builder, kwargs):
         super().__init__()
+        self.builder = builder
         self.kwargs = kwargs
         self.aborted = False
 
     def run(self):
         try:
-            path = build_audiobook_pack(progress=lambda a, b, m: self.progress.emit(a, b, m),
+            path = self.builder(progress=lambda a, b, m: self.progress.emit(a, b, m),
                                         abort=lambda: self.aborted, **self.kwargs)
             self.finished.emit(path, "", False)
         except BuildAborted:
@@ -72,8 +78,9 @@ class ChapterList(QListWidget):
 
 
 class AudiobookDialog(QDialog):
-    def __init__(self, parent=None, can_import=False, files: Optional[List[str]] = None):
+    def __init__(self, parent=None, can_import=False, files: Optional[List[str]] = None, device_is_flam: bool = False):
         super().__init__(parent)
+        self.device_is_flam = device_is_flam
         self.setWindowTitle(self.tr("Create an audiobook"))
         self.setMinimumSize(720, 560)
         self.can_import = can_import
@@ -168,21 +175,57 @@ class AudiobookDialog(QDialog):
         # options
         opts = QGroupBox(self.tr("Options"))
         ol = QGridLayout(opts)
+        ol.addWidget(QLabel(self.tr("Format:")), 0, 0)
+        self.cb_format = QComboBox()
+        self.cb_format.addItem(self.tr("Native Flam (colour screen, free seeking, resume where you stopped)"), FORMAT_FLAM)
+        self.cb_format.addItem(self.tr("Lunii (Lunii storyteller and Flam, chapters cut into slices)"), FORMAT_LUNII)
+        self.cb_format.setToolTip(self.tr("Native Flam: uses the Flam's own audio player (wheel = rewind / fast forward,\n"
+                                          "position saved for each chapter). Only works on the Flam it is imported to.\n"
+                                          "Lunii: works on every Lunii storyteller and on the Flam (firmware 2.x)."))
+        self.cb_format.setCurrentIndex(0 if self.device_is_flam else 1)
+        self.cb_format.currentIndexChanged.connect(self._update_buttons)
+        ol.addWidget(self.cb_format, 0, 1, 1, 2)
+        ol.addWidget(QLabel(self.tr("Book language:")), 1, 0)
+        self.cb_lang = QComboBox()
+        for code, name in LANGUAGES:
+            self.cb_lang.addItem(name, code)
+        self.cb_lang.setToolTip(self.tr("Language of the texts shown on the device and of the synthetic voice"))
+        lang = load_setting("book_language", default_language())
+        self.cb_lang.setCurrentIndex(max(0, self.cb_lang.findData(lang)))
+        self.cb_lang.currentIndexChanged.connect(lambda: save_setting("book_language", self.cb_lang.currentData()))
+        ol.addWidget(self.cb_lang, 1, 1, 1, 2)
         self.cb_tts = QCheckBox(self.tr("Announce the title and chapter names with a synthetic voice"))
         self.cb_tts.setChecked(tts_available())
         self.cb_tts.setEnabled(tts_available())
         if not tts_available():
             self.cb_tts.setToolTip(self.tr("Only available on Windows"))
-        ol.addWidget(self.cb_tts, 0, 0, 1, 3)
+        ol.addWidget(self.cb_tts, 2, 0, 1, 3)
         self.cb_nm = QCheckBox(self.tr("Enable night mode"))
-        ol.addWidget(self.cb_nm, 1, 0, 1, 3)
-        ol.addWidget(QLabel(self.tr("Packs folder:")), 2, 0)
+        ol.addWidget(self.cb_nm, 3, 0, 1, 3)
+        self.lbl_seek = QLabel(self.tr("Wheel during playback:"))
+        ol.addWidget(self.lbl_seek, 4, 0)
+        self.cb_seek = QComboBox()
+        for step in SEEK_STEPS:
+            if step == 0:
+                label = self.tr("Disabled (one file per chapter)")
+            elif step < 60:
+                label = self.tr("Skip {} seconds").format(step)
+            else:
+                label = self.tr("Skip {} min").format(step // 60)
+            self.cb_seek.addItem(label, step)
+        self.cb_seek.setCurrentIndex(SEEK_STEPS.index(DEFAULT_SEEK_STEP))
+        self.cb_seek.setToolTip(self.tr("Each chapter is cut into slices of this length.\n"
+                                        "While listening, turn the wheel to go back or forward by one slice;\n"
+                                        "the screen shows the position in the chapter.\n"
+                                        "Shorter slices = finer moves, but a bigger pack."))
+        ol.addWidget(self.cb_seek, 4, 1, 1, 2)
+        ol.addWidget(QLabel(self.tr("Packs folder:")), 5, 0)
         self.le_out = QLineEdit(self.default_out_dir)
-        ol.addWidget(self.le_out, 2, 1)
+        ol.addWidget(self.le_out, 5, 1)
         b = QPushButton("...")
         b.setFixedWidth(28)
         b.clicked.connect(self.choose_out_dir)
-        ol.addWidget(b, 2, 2)
+        ol.addWidget(b, 5, 2)
         root.addWidget(opts)
 
         # progress + actions
@@ -217,8 +260,17 @@ class AudiobookDialog(QDialog):
         for b in (self.btn_up, self.btn_down, self.btn_rm):
             b.setEnabled(has_sel and not busy)
         ready = self.list.count() > 0 and bool(self.le_title.text().strip()) and bool(which_ffmpeg()) and not busy
+        flam = self.is_flam_format()
+        for w in (self.cb_nm, self.cb_seek, self.lbl_seek):
+            w.setEnabled(not flam and not busy)
+        self.cb_format.setEnabled(not busy)
+        importable = self.can_import and (self.device_is_flam or not flam)
         self.btn_pack.setEnabled(ready)
-        self.btn_import.setEnabled(ready and self.can_import)
+        self.btn_import.setEnabled(ready and importable)
+        if self.can_import and not importable:
+            self.btn_import.setToolTip(self.tr("A native Flam pack can only be imported on a Flam"))
+        elif self.can_import:
+            self.btn_import.setToolTip("")
         self.btn_cover_rm.setEnabled(self.cover is not None and not busy)
         self.btn_close.setText(self.tr("Cancel") if busy else self.tr("Close"))
 
@@ -328,10 +380,14 @@ class AudiobookDialog(QDialog):
             result.append(Chapter(it.data(ROLE_PATH), it.text().strip() or default_chapter_name(i + 1)))
         return result
 
+    def is_flam_format(self) -> bool:
+        return self.cb_format.currentData() == FORMAT_FLAM
+
     def start_build(self, import_after: bool):
         title = self.le_title.text().strip()
         out_dir = self.le_out.text().strip() or self.default_out_dir
-        out_zip = os.path.join(out_dir, f"{safe_filename(title)}.zip")
+        flam = self.is_flam_format()
+        out_zip = os.path.join(out_dir, f"{safe_filename(title)}{'.flam.plain.pk' if flam else '.zip'}")
         if os.path.exists(out_zip):
             answer = QMessageBox.question(self, self.tr("Existing pack"),
                                           self.tr("'{}' already exists in this folder.\nReplace it?").format(Path(out_zip).name))
@@ -339,9 +395,14 @@ class AudiobookDialog(QDialog):
                 return
 
         self.import_after = import_after
-        self.worker = _BuildWorker(dict(title=title, chapters=self.chapters(), out_zip=out_zip, cover=self.cover,
-                                        description=self.le_desc.text().strip(), announce=self.cb_tts.isChecked(),
-                                        night_mode=self.cb_nm.isChecked()))
+        common = dict(title=title, chapters=self.chapters(), cover=self.cover,
+                      description=self.le_desc.text().strip(), announce=self.cb_tts.isChecked(),
+                      language=self.cb_lang.currentData())
+        if flam:
+            self.worker = _BuildWorker(build_flam_audiobook_pack, dict(common, out_path=out_zip))
+        else:
+            self.worker = _BuildWorker(build_audiobook_pack, dict(common, out_zip=out_zip, night_mode=self.cb_nm.isChecked(),
+                                                                  seek_step=self.cb_seek.currentData()))
         self.thread = QThread()
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)

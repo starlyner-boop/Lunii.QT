@@ -6,10 +6,21 @@ that Lunii.QT can import on a Lunii or a Flam (firmware v2.x).
 
 Pack structure (what the child sees on the device):
 
-    [Cover]  title announced          --OK-->  [Chapter menu]
+    [Cover]  title announced          --OK-->  ["Choose a chapter" announced, then automatically:]
     [Chapter menu]  wheel = pick a chapter, each one announced  --OK-->  [Chapter N playing]
     [Chapter N playing]  end of audio  -->  Chapter N+1 (autoplay)   (last one -> back to menu)
                          HOME          -->  Chapter menu, positioned on chapter N
+
+Like official Lunii packs, the chapter menu is always entered through a stage without picture that plays
+a short sound and goes on by itself (CTRL_INTRO): the Flam ignores the wheel when a multi-choice list is
+entered straight from the cover or from HOME.
+
+Seeking inside a chapter (seek_step > 0):
+    The Lunii format has no "seek" command, so each chapter is cut into slices of `seek_step`
+    seconds. All slices of a chapter belong to the same action node and have the wheel enabled:
+    turning the wheel while listening jumps to the previous / next slice (rewind / fast forward),
+    and each slice shows a picture with the position in the chapter. At the end of a slice the next
+    one starts automatically, so listening is continuous.
 """
 import json
 import os
@@ -29,6 +40,7 @@ from typing import Callable, List, Optional
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from PySide6.QtCore import QCoreApplication, QLocale
 
+from pkg.api.book_texts import default_language, texts as book_texts
 from pkg.api.constants import which_ffmpeg
 
 SCREEN_SIZE = (320, 240)
@@ -37,8 +49,17 @@ IMAGE_EXT = (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".gif")
 COVER_NAMES = ("cover", "folder", "front", "couverture", "albumart")
 
 CTRL_COVER = {"wheel": True, "ok": True, "home": False, "pause": False, "autoplay": False}
+# "Pass-through" stage (no picture, plays a short sound then goes on by itself). Official Lunii packs never
+# enter a multi-choice list straight from the cover or from HOME: they always go through such a stage.
+# The Flam needs it, otherwise the wheel does not move inside the chapter menu.
+CTRL_INTRO = {"wheel": False, "ok": True, "home": True, "pause": False, "autoplay": True}
 CTRL_MENU = {"wheel": True, "ok": True, "home": True, "pause": False, "autoplay": False}
 CTRL_PLAY = {"wheel": False, "ok": False, "home": True, "pause": True, "autoplay": True}
+CTRL_SEEK = {"wheel": True, "ok": False, "home": True, "pause": True, "autoplay": True}
+
+SEEK_STEPS = (0, 30, 60, 120, 180, 300)   # seconds, 0 = no seeking (one file per chapter)
+DEFAULT_SEEK_STEP = 60
+MIN_LAST_SLICE = 15                       # a shorter remainder is merged into the previous slice
 
 
 class BuildAborted(Exception):
@@ -221,6 +242,64 @@ def make_chapter_image(cover: Optional[bytes], number: int, total: int, name: st
     return out.getvalue()
 
 
+def format_time(seconds: float) -> str:
+    seconds = int(round(seconds))
+    h, rest = divmod(seconds, 3600)
+    m, s = divmod(rest, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def make_slice_background(cover: Optional[bytes]) -> Image.Image:
+    """Blurred and darkened cover, computed once per book and shared by all slice pictures."""
+    base = _fit(_open_cover(cover)).filter(ImageFilter.GaussianBlur(6))
+    return Image.blend(base, Image.new("RGB", SCREEN_SIZE, (0, 0, 0)), 0.6)
+
+
+def make_slice_image(background: Image.Image, number: int, total: int, name: str,
+                     start: float, end: float, duration: float, chapter_label: str = "Chapitre {} / {}") -> bytes:
+    """Picture shown while a slice is playing: chapter, position and a progress bar."""
+    img = background.copy()
+    draw = ImageDraw.Draw(img)
+    w = SCREEN_SIZE[0]
+
+    # chapter number and name
+    draw.text((w // 2, 14), chapter_label.format(number, total),
+              font=_font(18, bold=False), fill=(220, 220, 220), anchor="ma")
+    font = _font(28)
+    lines = _wrap(draw, name, font, 296, 2)
+    y = 46
+    for line in lines:
+        draw.text((w // 2, y), line, font=font, fill="white", anchor="ma")
+        y += 34
+
+    # position in the chapter
+    draw.text((w // 2, 128), format_time(start), font=_font(40), fill="white", anchor="ma")
+
+    # progress bar: played part + current slice
+    left, right, top, bottom = 20, w - 20, 184, 198
+    span = right - left
+    ratio_start = 0 if duration <= 0 else min(1.0, start / duration)
+    ratio_end = 1 if duration <= 0 else min(1.0, end / duration)
+    draw.rounded_rectangle((left, top, right, bottom), radius=7, fill=(90, 90, 90))
+    x_start = left + int(span * ratio_start)
+    x_end = max(x_start + 4, left + int(span * ratio_end))
+    if x_start > left:
+        draw.rounded_rectangle((left, top, x_start, bottom), radius=7, fill=(170, 170, 170))
+    draw.rounded_rectangle((x_start, top, x_end, bottom), radius=7, fill="white")
+
+    small = _font(16, bold=False)
+    draw.text((left, 206), format_time(start), font=small, fill=(200, 200, 200), anchor="la")
+    draw.text((right, 206), format_time(duration), font=small, fill=(200, 200, 200), anchor="ra")
+    # wheel hint: rewind / fast forward arrows
+    cx, cy, grey = w // 2, 215, (200, 200, 200)
+    draw.polygon([(cx - 8, cy - 7), (cx - 8, cy + 7), (cx - 20, cy)], fill=grey)
+    draw.polygon([(cx + 8, cy - 7), (cx + 8, cy + 7), (cx + 20, cy)], fill=grey)
+
+    out = BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
 def make_thumbnail(cover: Optional[bytes], title: str) -> bytes:
     if not cover:
         return make_cover_image(None, title)
@@ -248,26 +327,97 @@ def to_lunii_mp3(ffmpeg: str, src: str, dst: str):
           "-map_metadata", "-1", "-write_xing", "0", "-id3v2_version", "0", dst])
 
 
+def to_lunii_slices(ffmpeg: str, src: str, outdir: str, step: int) -> List[tuple]:
+    """Transcodes `src` like to_lunii_mp3, cut every `step` seconds.
+    Returns [(path, start, end)] in seconds. The slices have no tag nor Xing header, so they are
+    plain MP3 frames: a too short remainder can simply be appended to the previous slice."""
+    os.makedirs(outdir, exist_ok=True)
+    csv_path = os.path.join(outdir, "slices.csv")
+    _run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", src,
+          "-map", "0:a:0", "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-q:a", "5",
+          "-map_metadata", "-1",
+          "-f", "segment", "-segment_time", str(step), "-reset_timestamps", "1",
+          "-segment_format", "mp3", "-segment_format_options", "id3v2_version=0:write_xing=0",
+          "-segment_list", csv_path, "-segment_list_type", "csv",
+          os.path.join(outdir, "slice_%05d.mp3")])
+
+    slices = []
+    with open(csv_path, encoding="utf-8") as fp:
+        for line in fp:
+            parts = line.strip().rsplit(",", 2)
+            if len(parts) != 3:
+                continue
+            slices.append([os.path.join(outdir, parts[0]), float(parts[1]), float(parts[2])])
+    if not slices:
+        raise RuntimeError("ffmpeg produced no audio")
+
+    if len(slices) > 1 and slices[-1][2] - slices[-1][1] < MIN_LAST_SLICE:
+        last = slices.pop()
+        with open(slices[-1][0], "ab") as dst, open(last[0], "rb") as tail:
+            dst.write(tail.read())
+        os.remove(last[0])
+        slices[-1][2] = last[2]
+    return [tuple(s) for s in slices]
+
+
 def tts_available() -> bool:
     return platform.system() == "Windows"
 
 
+def _ps_quote(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
 def synthesize(items: List[tuple], workdir: str, lang: str = ""):
-    """Windows speech synthesis, with a voice matching `lang` (ex: 'fr') if installed. items = [(text, wav_path)]"""
+    """Windows speech synthesis with a voice of language `lang` (ex: 'fr'). items = [(text, wav_path)]
+    Uses the modern Windows voices first (Windows.Media.SpeechSynthesis: the ones installed with a language pack,
+    ex: Julie, Hortense, Caroline...), then the old System.Speech voices."""
     job = os.path.join(workdir, "tts.json")
     with open(job, "w", encoding="utf-8") as fp:
         json.dump([{"text": t, "path": p} for t, p in items], fp, ensure_ascii=False)
-    script = (
+    # prefer the main country of the language (fr-FR), then any variant (fr-CA...)
+    preferred = f"{lang}-{lang.upper()}" if lang else ""
+    onecore = (
+        "$ErrorActionPreference = 'Stop';"
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+        "$null = [Windows.Media.SpeechSynthesis.SpeechSynthesizer,Windows.Media.SpeechSynthesis,ContentType=WindowsRuntime];"
+        "$null = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime];"
+        "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and "
+        "$_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0];"
+        "function Await($op, [Type]$type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $null = $t.Wait(-1); $t.Result };"
+        "$s = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer;"
+        "$all = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices;"
+        f"$v = @($all | Where-Object {{ $_.Language -eq {_ps_quote(preferred)} }}) + @($all | Where-Object {{ $_.Language -like {_ps_quote(lang + '*')} }});"
+        "if ($v.Count -eq 0) { exit 3 };"
+        "$s.Voice = $v[0];"
+        "try { $s.Options.SpeakingRate = 0.92 } catch {};"
+        f"$jobs = Get-Content -Raw -Encoding UTF8 {_ps_quote(job)} | ConvertFrom-Json;"
+        "foreach ($j in $jobs) {"
+        "  $st = Await ($s.SynthesizeTextToStreamAsync($j.text)) ([Windows.Media.SpeechSynthesis.SpeechSynthesisStream]);"
+        "  $size = [uint32]$st.Size;"
+        "  $r = New-Object Windows.Storage.Streams.DataReader($st.GetInputStreamAt(0));"
+        "  $null = Await ($r.LoadAsync($size)) ([uint32]);"
+        "  $b = New-Object byte[] $size; $r.ReadBytes($b);"
+        "  [IO.File]::WriteAllBytes($j.path, $b) }"
+    )
+    try:
+        _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", onecore])
+        if all(os.path.isfile(p) and os.path.getsize(p) > 0 for _, p in items):
+            return
+    except RuntimeError:
+        pass
+
+    legacy = (
         "Add-Type -AssemblyName System.Speech;"
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;"
-        f"$v = $s.GetInstalledVoices() | Where-Object {{ $_.Enabled -and $_.VoiceInfo.Culture.Name -like '{lang}*' }} | Select-Object -First 1;"
+        f"$v = $s.GetInstalledVoices() | Where-Object {{ $_.Enabled -and $_.VoiceInfo.Culture.Name -like {_ps_quote(lang + '*')} }} | Select-Object -First 1;"
         "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) };"
         "$s.Rate = -1;"
-        f"$jobs = Get-Content -Raw -Encoding UTF8 '{job}' | ConvertFrom-Json;"
+        f"$jobs = Get-Content -Raw -Encoding UTF8 {_ps_quote(job)} | ConvertFrom-Json;"
         "foreach ($j in $jobs) { $s.SetOutputToWaveFile($j.path); $s.Speak($j.text) };"
         "$s.Dispose()"
     )
-    _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
+    _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", legacy])
 
 
 def make_silence(ffmpeg: str, dst: str, seconds=0.5):
@@ -298,6 +448,8 @@ def build_audiobook_pack(title: str,
                          description: str = "",
                          announce: bool = True,
                          night_mode: bool = False,
+                         seek_step: int = DEFAULT_SEEK_STEP,
+                         language: str = "",
                          progress: Optional[Callable[[int, int, str], None]] = None,
                          abort: Optional[Callable[[], bool]] = None) -> str:
     """Builds the STUdio zip, returns its path. progress(step, total, message)."""
@@ -313,7 +465,9 @@ def build_audiobook_pack(title: str,
         if abort and abort():
             raise BuildAborted()
 
-    total = len(chapters) + 3
+    language = language or default_language()
+    words = book_texts(language)
+    total = len(chapters) + 3 + (1 if seek_step > 0 else 0)
     with tempfile.TemporaryDirectory(prefix="lunii_audiobook_") as tmp:
         used_img, used_snd = set(), set()
         assets = {}  # asset name -> local file
@@ -335,13 +489,14 @@ def build_audiobook_pack(title: str,
         report(1, total, QCoreApplication.translate("Audiobook", "Creating voice announcements..."))
         snd_title = _asset_name(used_snd, ".mp3")
         snd_menus = [_asset_name(used_snd, ".mp3") for _ in chapters]
-        texts = [title] + [ch.name for ch in chapters]
-        targets = [snd_title] + snd_menus
+        snd_choose = _asset_name(used_snd, ".mp3")
+        texts = [title] + [ch.name for ch in chapters] + [words["choose_chapter"]]
+        targets = [snd_title] + snd_menus + [snd_choose]
         spoken = False
         if announce and tts_available():
             try:
                 wavs = [(t, os.path.join(tmp, f"tts_{i}.wav")) for i, t in enumerate(texts)]
-                synthesize(wavs, tmp, QLocale.system().name()[:2])
+                synthesize(wavs, tmp, language)
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     list(pool.map(lambda a: to_lunii_mp3(ffmpeg, a[0][1], os.path.join(tmp, a[1])), zip(wavs, targets)))
                 spoken = True
@@ -352,60 +507,109 @@ def build_audiobook_pack(title: str,
             make_silence(ffmpeg, silence)
             for name in targets[1:]:
                 shutil.copyfile(silence, os.path.join(tmp, name))
-        for name in targets:
+        snd_silence = _asset_name(used_snd, ".mp3")
+        make_silence(ffmpeg, os.path.join(tmp, snd_silence))
+        for name in targets + [snd_silence]:
             assets[name] = os.path.join(tmp, name)
 
         # --- chapters audio
-        snd_chapters = []
+        # slices[i] = [(asset name, start, end)] : one entry per chapter when seeking is disabled
+        def convert(index, ch):
+            if seek_step <= 0:
+                name = _asset_name(used_snd, ".mp3")
+                to_lunii_mp3(ffmpeg, ch.path, os.path.join(tmp, name))
+                return [(name, 0.0, 0.0)]
+            result = []
+            for path, start, end in to_lunii_slices(ffmpeg, ch.path, os.path.join(tmp, f"ch{index:04d}"), seek_step):
+                name = _asset_name(used_snd, ".mp3")
+                os.replace(path, os.path.join(tmp, name))
+                result.append((name, start, end))
+            return result
+
+        slices = []
         done = 0
         report(2, total, QCoreApplication.translate("Audiobook", "Converting audio {}/{}...").format(0, len(chapters)))
         with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1))) as pool:
-            futures = []
-            for ch in chapters:
-                name = _asset_name(used_snd, ".mp3")
-                snd_chapters.append(name)
-                assets[name] = os.path.join(tmp, name)
-                futures.append(pool.submit(to_lunii_mp3, ffmpeg, ch.path, assets[name]))
+            futures = [pool.submit(convert, i, ch) for i, ch in enumerate(chapters)]
             for fut, ch in zip(futures, chapters):
                 try:
-                    fut.result()
+                    slices.append(fut.result())
                 except Exception as e:
                     for f in futures:
                         f.cancel()
                     raise RuntimeError(QCoreApplication.translate("Audiobook", "Unable to convert '{}':").format(Path(ch.path).name) + f"\n{e}")
                 done += 1
                 report(2 + done, total, QCoreApplication.translate("Audiobook", "Converting audio {}/{}...").format(done, len(chapters)))
+        for chapter_slices in slices:
+            for name, _, _ in chapter_slices:
+                assets[name] = os.path.join(tmp, name)
+
+        # --- position pictures (only when seeking is enabled)
+        img_slices = [[None] * len(s) for s in slices]
+        if seek_step > 0:
+            report(2 + len(chapters), total, QCoreApplication.translate("Audiobook", "Creating pictures..."))
+            background = make_slice_background(cover)
+            for i, chapter_slices in enumerate(slices):
+                duration = chapter_slices[-1][2]
+                for k, (_, start, end) in enumerate(chapter_slices):
+                    img_slices[i][k] = add_bytes(_asset_name(used_img, ".png"),
+                                                 make_slice_image(background, i + 1, len(chapters), chapters[i].name,
+                                                                  start, end, duration, words["slice_chapter"]))
 
         # --- story.json
         n = len(chapters)
         id_cover = str(uuid.uuid4())   # first stage node uuid == pack uuid
         id_menus = [str(uuid.uuid4()) for _ in chapters]
-        id_plays = [str(uuid.uuid4()) for _ in chapters]
-        act_menu, act_play = str(uuid.uuid4()), str(uuid.uuid4())
+        id_slices = [[str(uuid.uuid4()) for _ in s] for s in slices]
+        act_menu = str(uuid.uuid4())
+        id_intro, act_intro = str(uuid.uuid4()), str(uuid.uuid4())
+        id_returns = [str(uuid.uuid4()) for _ in chapters]     # HOME while listening -> menu, on this chapter
+        act_returns = [str(uuid.uuid4()) for _ in chapters]
+        act_chapters = [str(uuid.uuid4()) for _ in chapters]   # one list per chapter: the wheel moves inside it
 
         stages = [{
             "uuid": id_cover, "type": "cover", "name": title, "squareOne": True,
             "image": img_cover, "audio": snd_title,
-            "okTransition": {"actionNode": act_menu, "optionIndex": 0},
+            "okTransition": {"actionNode": act_intro, "optionIndex": 0},
             "homeTransition": None, "controlSettings": CTRL_COVER,
+        }, {
+            "uuid": id_intro, "type": "stage", "name": "Choose a chapter",
+            "image": None, "audio": snd_choose,
+            "okTransition": {"actionNode": act_menu, "optionIndex": 0},
+            "homeTransition": None, "controlSettings": CTRL_INTRO,
         }]
+        for i in range(n):
+            stages.append({
+                "uuid": id_returns[i], "type": "stage", "name": f"Back to menu - {chapters[i].name}",
+                "image": None, "audio": snd_silence,
+                "okTransition": {"actionNode": act_menu, "optionIndex": i},
+                "homeTransition": None, "controlSettings": CTRL_INTRO,
+            })
         for i in range(n):
             stages.append({
                 "uuid": id_menus[i], "type": "stage", "name": f"Menu - {chapters[i].name}",
                 "image": img_chapters[i], "audio": snd_menus[i],
-                "okTransition": {"actionNode": act_play, "optionIndex": i},
+                "okTransition": {"actionNode": act_chapters[i], "optionIndex": 0},
                 "homeTransition": None, "controlSettings": CTRL_MENU,
             })
+        ctrl_play = CTRL_SEEK if seek_step > 0 else CTRL_PLAY
         for i in range(n):
-            nxt = ({"actionNode": act_play, "optionIndex": i + 1} if i + 1 < n
-                   else {"actionNode": act_menu, "optionIndex": 0})
-            stages.append({
-                "uuid": id_plays[i], "type": "stage", "name": chapters[i].name,
-                "image": None, "audio": snd_chapters[i],
-                "okTransition": nxt,
-                "homeTransition": {"actionNode": act_menu, "optionIndex": i},
-                "controlSettings": CTRL_PLAY,
-            })
+            count = len(slices[i])
+            for k, (snd, start, _) in enumerate(slices[i]):
+                if k + 1 < count:
+                    nxt = {"actionNode": act_chapters[i], "optionIndex": k + 1}
+                elif i + 1 < n:
+                    nxt = {"actionNode": act_chapters[i + 1], "optionIndex": 0}
+                else:
+                    nxt = {"actionNode": act_returns[0], "optionIndex": 0}
+                stages.append({
+                    "uuid": id_slices[i][k], "type": "stage",
+                    "name": chapters[i].name if count == 1 else f"{chapters[i].name} - {format_time(start)}",
+                    "image": img_slices[i][k], "audio": snd,
+                    "okTransition": nxt,
+                    "homeTransition": {"actionNode": act_returns[i], "optionIndex": 0},
+                    "controlSettings": ctrl_play,
+                })
 
         story = {
             "format": "v1",
@@ -416,9 +620,11 @@ def build_audiobook_pack(title: str,
             "nightModeAvailable": night_mode,
             "stageNodes": stages,
             "actionNodes": [
+                {"id": act_intro, "name": "Intro", "options": [id_intro]},
                 {"id": act_menu, "name": "Chapter menu", "options": id_menus},
-                {"id": act_play, "name": "Playback", "options": id_plays},
-            ],
+            ] + [{"id": act_returns[i], "name": f"Back to menu - {chapters[i].name}", "options": [id_returns[i]]}
+                 for i in range(n)] + [{"id": act_chapters[i], "name": f"Playback - {chapters[i].name}", "options": id_slices[i]}
+                 for i in range(n)],
         }
 
         # --- zip

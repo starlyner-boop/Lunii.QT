@@ -24,6 +24,21 @@ def _load():
         return {}
 
 
+def load_setting(key: str, default=None):
+    return _load().get(key, default)
+
+
+def save_setting(key: str, value):
+    data = _load()
+    data[key] = value
+    try:
+        os.makedirs(CFG_DIR, exist_ok=True)
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as fp:
+            json.dump(data, fp, indent=2)
+    except OSError:
+        pass
+
+
 def tutorial_enabled() -> bool:
     return _load().get("show_tutorial", True)
 
